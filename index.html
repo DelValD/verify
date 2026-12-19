@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Check an EVCellSense battery report</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5b6672; --line:#e3e7ec; --ok:#17803d; --bad:#b42318; --warn:#9a6700; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:#f6f8fa; }
+  main { max-width:560px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .status { font-weight:700; font-size:18px; display:flex; gap:10px; align-items:center; }
+  .status.ok { color:var(--ok); } .status.bad { color:var(--bad); } .status.warn { color:var(--warn); }
+  .demo { background:var(--bad); color:#fff; font-weight:700; text-align:center; border-radius:8px; padding:8px; margin-bottom:16px; }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  td { padding:6px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { color:var(--muted); width:45%; padding-right:8px; }
+  td:last-child { font-variant-numeric:tabular-nums; }
+  tr:last-child td { border-bottom:0; }
+  .mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .fine { color:var(--muted); font-size:13px; }
+  .fine p { margin:0 0 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Check a battery report</h1>
+  <p class="sub">For reports made with the EVCellSense iPhone app. Everything below is checked in your browser; the report data in the link is never sent anywhere.</p>
+
+  <div id="demo" class="demo" hidden>DEMO DATA: this report was made from the app's pretend car, not a real vehicle.</div>
+
+  <div class="card">
+    <div id="status" class="status">Checking…</div>
+    <p id="detail" class="fine" style="margin:8px 0 0"></p>
+  </div>
+
+  <div class="card" id="factsCard" hidden>
+    <p class="fine" style="margin-top:0">Compare these with the PDF you were given. They should match exactly.</p>
+    <table id="facts"></table>
+  </div>
+
+  <div class="card fine">
+    <p><strong>What a valid check means:</strong> the EVCellSense app made this record and nobody has changed it since. If the PDF shows different numbers from this page, the PDF was edited.</p>
+    <p><strong>What it doesn't mean:</strong> this is a self-reported reading by the vehicle owner. Not an inspection or certification. The owner plugged an adapter into the car and the app read the battery controller. It can't prove which car the adapter was plugged into. Check that the VIN matches the car you're looking at.</p>
+    <p>Questions: info@delvald.com</p>
+  </div>
+</main>
+<script>
+// Must match ReportSigning.publicKeyBase64 in the app.
+const PUBLIC_KEY = "ZUHlQVRkFs8/DcJp1FasfCE/id7ehJrpR2rC6MI2Y+c=";
+
+const LABELS = [
+  ["id", "Report ID"], ["made", "Report made"], ["read", "Car read at"], ["car", "Car"], ["vin", "VIN"],
+  ["soh", "State of health"], ["hx", "Hx"], ["cap", "Capacity"], ["soc", "State of charge"], ["odo", "Odometer"],
+  ["qc", "Quick charges"], ["ac", "AC charges"], ["cells", "Cells read"], ["spread", "Cell spread"],
+  ["bal", "Balance"], ["conf", "Confidence"], ["fp", "Fingerprint"]
+];
+
+// The record keeps numbers without units, to keep the QR code small.
+const UNITS = { soh: "%", hx: "%", soc: "%", cap: "Ah", spread: "mV" };
+
+function b64urlToBytes(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+
+function setStatus(kind, text, detail) {
+  const el = document.getElementById("status");
+  el.className = "status " + kind;
+  el.textContent = text;
+  document.getElementById("detail").textContent = detail || "";
+}
+
+function when(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+async function main() {
+  const hash = location.hash.slice(1);
+  const dot = hash.lastIndexOf(".");
+  if (!hash || dot < 1) {
+    setStatus("warn", "No report in this link", "Scan the QR code on an EVCellSense battery report to check it.");
+    return;
+  }
+  let json, sig, record;
+  try {
+    json = b64urlToBytes(hash.slice(0, dot));
+    sig = b64urlToBytes(hash.slice(dot + 1));
+    record = JSON.parse(new TextDecoder().decode(json));
+  } catch (e) {
+    setStatus("bad", "✗ This link is damaged", "Part of the link is missing or changed. Try scanning the QR code again.");
+    return;
+  }
+
+  let valid = false;
+  try {
+    const key = await crypto.subtle.importKey("raw", b64urlToBytes(PUBLIC_KEY), { name: "Ed25519" }, false, ["verify"]);
+    valid = await crypto.subtle.verify({ name: "Ed25519" }, key, sig, json);
+  } catch (e) {
+    setStatus("warn", "This browser can't check signatures",
+      "Open this link in an up-to-date Safari, Chrome, Edge or Firefox.");
+    return;
+  }
+
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", json));
+  const hex = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  record.fp = hex.slice(0, 16).match(/.{4}/g).join(" ");
+
+  if (valid) {
+    setStatus("ok", "✓ Genuine EVCellSense record", "Made by the app and not changed since. Compare it with the PDF below.");
+  } else {
+    setStatus("bad", "✗ Doesn't match its signature",
+      "This record was changed after the app made it, or it wasn't made by EVCellSense. Don't rely on it.");
+  }
+
+  if (record.demo) document.getElementById("demo").hidden = false;
+  const table = document.getElementById("facts");
+  for (const [key, label] of LABELS) {
+    let value = record[key];
+    if (value === undefined || value === null || value === "") continue;
+    if (key === "made" || key === "read") value = when(value);
+    if (UNITS[key]) value += " " + UNITS[key];
+    if (key === "vin") value += record.vsrc === "car" ? " (read from car)" : " (entered by owner)";
+    const row = table.insertRow();
+    row.insertCell().textContent = label;
+    const cell = row.insertCell();
+    cell.textContent = value;
+    if (key === "id" || key === "vin" || key === "fp") cell.className = "mono";
+  }
+  document.getElementById("factsCard").hidden = false;
+}
+main();
+</script>
+</body>
+</html>
